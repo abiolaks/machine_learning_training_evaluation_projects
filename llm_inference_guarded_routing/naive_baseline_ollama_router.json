@@ -1,0 +1,99 @@
+{
+  "name": "Naive Baseline Router (Ollama Unguarded)",
+  "description": "Unguarded single-path Langflow Desktop baseline router sending all prompts to qwen2.5:3b with wide num_ctx=8192 and num_predict=4096.",
+  "data": {
+    "nodes": [
+      {
+        "id": "ChatInput-01",
+        "type": "genericNode",
+        "position": { "x": 100, "y": 250 },
+        "data": {
+          "type": "ChatInput",
+          "node": {
+            "display_name": "Incoming Workload Prompt",
+            "description": "Receives raw prompt text without ISL/OSL or task_criticality inspection.",
+            "template": {
+              "input_value": {
+                "type": "str",
+                "value": "",
+                "display_name": "Prompt Text"
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "Ollama-Naive-01",
+        "type": "genericNode",
+        "position": { "x": 480, "y": 250 },
+        "data": {
+          "type": "OllamaModel",
+          "node": {
+            "display_name": "Unguarded Ollama (qwen2.5:3b)",
+            "description": "Single-path unguarded Ollama node with wide num_ctx=8192 and num_predict=4096.",
+            "template": {
+              "base_url": {
+                "type": "str",
+                "value": "http://127.0.0.1:11434"
+              },
+              "model_name": {
+                "type": "str",
+                "value": "qwen2.5:3b"
+              },
+              "temperature": {
+                "type": "float",
+                "value": 0.2
+              },
+              "num_ctx": {
+                "type": "int",
+                "value": 8192
+              },
+              "num_predict": {
+                "type": "int",
+                "value": 4096
+              },
+              "input_value": {
+                "type": "str",
+                "value": ""
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "ChatOutput-01",
+        "type": "genericNode",
+        "position": { "x": 880, "y": 250 },
+        "data": {
+          "type": "ChatOutput",
+          "node": {
+            "display_name": "Naive Inference Output",
+            "description": "Outputs unguarded Ollama response.",
+            "template": {
+              "input_value": {
+                "type": "str",
+                "value": ""
+              }
+            }
+          }
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "edge-1",
+        "source": "ChatInput-01",
+        "target": "Ollama-Naive-01",
+        "sourceHandle": "ChatInput-01-message",
+        "targetHandle": "Ollama-Naive-01-input_value"
+      },
+      {
+        "id": "edge-2",
+        "source": "Ollama-Naive-01",
+        "target": "ChatOutput-01",
+        "sourceHandle": "Ollama-Naive-01-text_output",
+        "targetHandle": "ChatOutput-01-input_value"
+      }
+    ]
+  }
+}

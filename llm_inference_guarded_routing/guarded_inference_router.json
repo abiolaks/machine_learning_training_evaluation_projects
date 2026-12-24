@@ -1,0 +1,203 @@
+{
+  "name": "Guarded Inference Router (Ollama + Drift Guard)",
+  "description": "Multi-branch Langflow Desktop router enforcing (1) Drift/VRAM pressure gate, (2) Empirical p85/p95 ISL & OSL caps, and (3) Criticality isolation (qwen2.5:1.5b vs qwen2.5:3b).",
+  "data": {
+    "nodes": [
+      {
+        "id": "ChatInput-01",
+        "type": "genericNode",
+        "position": { "x": 60, "y": 300 },
+        "data": {
+          "type": "ChatInput",
+          "node": {
+            "display_name": "Incoming Workload Prompt",
+            "description": "Receives prompt text prefixed with [criticality=high_accuracy|standard; shape=...; expected_osl=...].",
+            "template": {
+              "input_value": {
+                "type": "str",
+                "value": "",
+                "display_name": "Prompt Text"
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "GuardrailRouter-01",
+        "type": "genericNode",
+        "position": { "x": 400, "y": 300 },
+        "data": {
+          "type": "CustomComponent",
+          "node": {
+            "display_name": "Criticality, Length & Drift Guardrail",
+            "description": "Gate 1: Drift/VRAM check -> Gate 2: Empirical p85/p95 ISL check -> Gate 3: Criticality split.",
+            "template": {
+              "code": {
+                "type": "code",
+                "value": "from langflow.custom import Component\nfrom langflow.io import MessageTextInput, IntInput, FloatInput, Output\nimport json, urllib.request\nfrom pathlib import Path\n\nclass GuardrailRouter(Component):\n    display_name = 'Criticality, Length & Drift Guardrail'\n    description = 'Enforces drift/VRAM gate, empirical p85/p95 ISL caps, and criticality routing.'\n    inputs = [\n        MessageTextInput(name='prompt_text', display_name='Prompt Text'),\n        IntInput(name='max_isl_standard', display_name='Max ISL Standard (p85)', value=2673),\n        IntInput(name='max_isl_high_acc', display_name='Max ISL High-Acc (p95)', value=3050),\n        FloatInput(name='tpot_drift_limit_ms', display_name='TPOT Drift Limit (ms/tok)', value=150.0),\n        FloatInput(name='vram_watermark_mb', display_name='VRAM Watermark (MB)', value=3500.0),\n    ]\n    outputs = [\n        Output(display_name='Standard Route', name='standard_route', method='route_standard'),\n        Output(display_name='High Accuracy Route', name='high_acc_route', method='route_high_acc'),\n        Output(display_name='Reject or Shed', name='reject_or_shed', method='route_reject'),\n    ]\n\n    def _check_pressure(self):\n        vram_mb = 0.0\n        try:\n            with urllib.request.urlopen('http://127.0.0.1:11434/api/ps', timeout=1.5) as r:\n                data = json.loads(r.read().decode('utf-8'))\n                vram_mb = sum(m.get('size_vram', 0) for m in data.get('models', [])) / (1024 * 1024)\n        except Exception:\n            pass\n        last_tpot = 0.0\n        try:\n            rm = Path('runtime_metrics.json')\n            if rm.exists():\n                last_tpot = float(json.loads(rm.read_text()).get('last_tpot_ms', 0.0))\n        except Exception:\n            pass\n        return vram_mb, last_tpot\n\n    def _evaluate(self):\n        raw = self.prompt_text or ''\n        is_high = 'criticality=high_accuracy' in raw.lower()\n        body = raw.split('\\n', 1)[1] if raw.startswith('[criticality=') and '\\n' in raw else raw\n        est_isl = max(1, int(len(body.split()) * 1.35))\n        vram_mb, last_tpot = self._check_pressure()\n\n        if not is_high and (vram_mb > self.vram_watermark_mb or last_tpot > self.tpot_drift_limit_ms):\n            return 'reject', f'[SHED_429_DRIFT_GUARD: vram={vram_mb:.1f}MB, last_tpot={last_tpot:.1f}ms/tok]'\n        if not is_high and est_isl > self.max_isl_standard:\n            return 'reject', f'[SHED_413_STANDARD_ISL_CAP: est_isl={est_isl} > p85_cap={self.max_isl_standard}]'\n        if is_high and est_isl > self.max_isl_high_acc:\n            return 'reject', f'[REJECT_413_NO_SILENT_TRUNCATION: high_accuracy est_isl={est_isl} > p95_cap={self.max_isl_high_acc}]'\n        return ('high_acc' if is_high else 'standard'), body\n\n    def route_standard(self) -> str:\n        dest, payload = self._evaluate()\n        return payload if dest == 'standard' else ''\n\n    def route_high_acc(self) -> str:\n        dest, payload = self._evaluate()\n        return payload if dest == 'high_acc' else ''\n\n    def route_reject(self) -> str:\n        dest, payload = self._evaluate()\n        return payload if dest == 'reject' else ''\n"
+              },
+              "prompt_text": {
+                "type": "str",
+                "value": ""
+              },
+              "max_isl_standard": {
+                "type": "int",
+                "value": 2673
+              },
+              "max_isl_high_acc": {
+                "type": "int",
+                "value": 3050
+              },
+              "tpot_drift_limit_ms": {
+                "type": "float",
+                "value": 150.0
+              },
+              "vram_watermark_mb": {
+                "type": "float",
+                "value": 3500.0
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "Ollama-Standard-01",
+        "type": "genericNode",
+        "position": { "x": 800, "y": 110 },
+        "data": {
+          "type": "OllamaModel",
+          "node": {
+            "display_name": "Ollama Fast Tier (qwen2.5:1.5b)",
+            "description": "Fast standard tier with empirical p85 OSL cap num_predict=823 and num_ctx=4096.",
+            "template": {
+              "base_url": {
+                "type": "str",
+                "value": "http://127.0.0.1:11434"
+              },
+              "model_name": {
+                "type": "str",
+                "value": "qwen2.5:1.5b"
+              },
+              "temperature": {
+                "type": "float",
+                "value": 0.2
+              },
+              "num_ctx": {
+                "type": "int",
+                "value": 4096
+              },
+              "num_predict": {
+                "type": "int",
+                "value": 823
+              },
+              "input_value": {
+                "type": "str",
+                "value": ""
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "Ollama-HighAcc-01",
+        "type": "genericNode",
+        "position": { "x": 800, "y": 320 },
+        "data": {
+          "type": "OllamaModel",
+          "node": {
+            "display_name": "Ollama High-Accuracy Tier (qwen2.5:3b)",
+            "description": "Dedicated high_accuracy tier with empirical p95 OSL cap num_predict=1021 and num_ctx=4096.",
+            "template": {
+              "base_url": {
+                "type": "str",
+                "value": "http://127.0.0.1:11434"
+              },
+              "model_name": {
+                "type": "str",
+                "value": "qwen2.5:3b"
+              },
+              "temperature": {
+                "type": "float",
+                "value": 0.1
+              },
+              "num_ctx": {
+                "type": "int",
+                "value": 4096
+              },
+              "num_predict": {
+                "type": "int",
+                "value": 1021
+              },
+              "input_value": {
+                "type": "str",
+                "value": ""
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "ChatOutput-01",
+        "type": "genericNode",
+        "position": { "x": 1180, "y": 300 },
+        "data": {
+          "type": "ChatOutput",
+          "node": {
+            "display_name": "Guarded Inference Output",
+            "description": "Returns routed Ollama response or 413/429 guardrail rejection.",
+            "template": {
+              "input_value": {
+                "type": "str",
+                "value": ""
+              }
+            }
+          }
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "edge-1",
+        "source": "ChatInput-01",
+        "target": "GuardrailRouter-01",
+        "sourceHandle": "ChatInput-01-message",
+        "targetHandle": "GuardrailRouter-01-prompt_text"
+      },
+      {
+        "id": "edge-2",
+        "source": "GuardrailRouter-01",
+        "target": "Ollama-Standard-01",
+        "sourceHandle": "GuardrailRouter-01-standard_route",
+        "targetHandle": "Ollama-Standard-01-input_value"
+      },
+      {
+        "id": "edge-3",
+        "source": "GuardrailRouter-01",
+        "target": "Ollama-HighAcc-01",
+        "sourceHandle": "GuardrailRouter-01-high_acc_route",
+        "targetHandle": "Ollama-HighAcc-01-input_value"
+      },
+      {
+        "id": "edge-4",
+        "source": "GuardrailRouter-01",
+        "target": "ChatOutput-01",
+        "sourceHandle": "GuardrailRouter-01-reject_or_shed",
+        "targetHandle": "ChatOutput-01-input_value"
+      },
+      {
+        "id": "edge-5",
+        "source": "Ollama-Standard-01",
+        "target": "ChatOutput-01",
+        "sourceHandle": "Ollama-Standard-01-text_output",
+        "targetHandle": "ChatOutput-01-input_value"
+      },
+      {
+        "id": "edge-6",
+        "source": "Ollama-HighAcc-01",
+        "target": "ChatOutput-01",
+        "sourceHandle": "Ollama-HighAcc-01-text_output",
+        "targetHandle": "ChatOutput-01-input_value"
+      }
+    ]
+  }
+}
